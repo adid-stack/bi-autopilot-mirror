@@ -1,26 +1,5 @@
-import { google } from 'googleapis';
-
-// ─── Self-contained BQ runner (no dependency on tools.js) ──────────────────────
-const BQ_PROJECT = 'bites-new-api-ga4-report';
-
-async function runBQ(query) {
-  const credentials = JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '{}');
-  const auth = new google.auth.GoogleAuth({
-    credentials,
-    scopes: ['https://www.googleapis.com/auth/bigquery.readonly'],
-  });
-  const bq = google.bigquery({ version: 'v2', auth });
-  const res = await bq.jobs.query({
-    projectId: BQ_PROJECT,
-    requestBody: { query, useLegacySql: false, timeoutMs: 55000, location: 'US' },
-  });
-  const data = res.data;
-  if (!data.jobComplete) throw new Error('BigQuery job did not complete');
-  const fields = data.schema?.fields || [];
-  return (data.rows || []).map((row) =>
-    Object.fromEntries(fields.map((f, i) => [f.name, row.f[i]?.v ?? null]))
-  );
-}
+import { waitUntil } from '@vercel/functions';
+import { runBigQuery } from '../bot/tools.js';
 
 const VIEW_SQL = `SELECT * FROM \`bites-new-api-ga4-report.bites_mongo.vw_aistudio_org_dashboard\` ORDER BY bites_created DESC`;
 
@@ -44,7 +23,7 @@ function fmtRow(r, i) {
 
 // ─── Build Slack message ───────────────────────────────────────────────────────
 function buildMessage(rows, filter) {
-  const data = filter === 'atd' ? rows.filter((r) => r.is_atd_lead === 'true') : rows;
+  const data = filter === 'atd' ? rows.filter(r => r.is_atd_lead === 'true') : rows;
 
   const totalOrgs = data.length;
   const totalCost = data.reduce((s, r) => s + (parseFloat(r.total_ai_studio_cost) || 0), 0);
@@ -70,7 +49,7 @@ function buildMessage(rows, filter) {
   let atdSection = '';
   if (filter !== 'atd') {
     const atdRows = rows
-      .filter((r) => r.is_atd_lead === 'true' && parseInt(r.bites_created) > 0)
+      .filter(r => r.is_atd_lead === 'true' && parseInt(r.bites_created) > 0)
       .sort((a, b) => (parseInt(b.bites_created) || 0) - (parseInt(a.bites_created) || 0));
     atdSection = atdRows.length > 0
       ? '\n\n*🎯 ATD 2026 Leads with Activity:*\n' + atdRows.map((r, i) => fmtRow(r, i)).join('\n')
@@ -93,29 +72,42 @@ function buildMessage(rows, filter) {
   return header + '\n\n' + topSection + atdSection + pipeline;
 }
 
-// ─── Slash command handler ─────────────────────────────────────────────────────
-export default async function handler(req, res) {
-  if (req.method !== 'POST') {
-    return res.status(405).json({ error: 'Method not allowed' });
-  }
-
-  const { text } = req.body;
-  const filter = (text || '').trim().toLowerCase() || 'top10';
-
+// ─── Background work (runs after Slack gets the 200) ───────────────────────────
+async function handleReport(responseUrl, filter) {
   try {
-    const rows = await runBQ(VIEW_SQL);
+    const rows = await runBigQuery(VIEW_SQL);
     const message = buildMessage(rows, filter);
 
-    // Return directly as slash command response (synchronous)
-    return res.status(200).json({
-      response_type: 'in_channel',
-      text: message,
+    await fetch(responseUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ response_type: 'in_channel', text: message }),
     });
   } catch (err) {
     console.error('AI Studio bot error:', err);
-    return res.status(200).json({
-      response_type: 'ephemeral',
-      text: `❌ AI Studio report failed: ${err.message}`,
+    await fetch(responseUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ response_type: 'ephemeral', text: `❌ Failed: ${err.message}` }),
     });
   }
+}
+
+// ─── Slash command handler ─────────────────────────────────────────────────────
+export default async function handler(req, res) {
+  if (req.method !== 'POST') {
+    return res.status(200).json({ text: 'AI Studio bot is running.' });
+  }
+
+  const { text, response_url } = req.body;
+  const filter = (text || '').trim().toLowerCase() || 'top10';
+
+  // Keep function alive after responding (same pattern as slack-events.js)
+  waitUntil(handleReport(response_url, filter));
+
+  // Acknowledge immediately — Slack sees this within 3 seconds
+  return res.status(200).json({
+    response_type: 'ephemeral',
+    text: '⏳ Pulling AI Studio data from BigQuery...',
+  });
 }
