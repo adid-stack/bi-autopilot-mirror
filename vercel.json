@@ -2,6 +2,9 @@
   "functions": {
     "api/slack-events.js": {
       "maxDuration": 300
+    },
+    "api/ai-studio.js": {
+      "maxDuration": 60
     }
   }
 }
