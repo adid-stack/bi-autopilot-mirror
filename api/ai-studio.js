@@ -99,35 +99,23 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
-  const { text, response_url } = req.body;
+  const { text } = req.body;
   const filter = (text || '').trim().toLowerCase() || 'top10';
-
-  // Run BQ query, then respond via response_url
-  // Acknowledge immediately with 200 (empty body keeps Slack happy)
-  res.status(200).send('');
 
   try {
     const rows = await runBQ(VIEW_SQL);
     const message = buildMessage(rows, filter);
 
-    // Post result back via Slack's response_url (no bot token needed)
-    await fetch(response_url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        response_type: 'in_channel',
-        text: message,
-      }),
+    // Return directly as slash command response (synchronous)
+    return res.status(200).json({
+      response_type: 'in_channel',
+      text: message,
     });
   } catch (err) {
     console.error('AI Studio bot error:', err);
-    await fetch(response_url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        response_type: 'ephemeral',
-        text: `❌ AI Studio report failed: ${err.message}`,
-      }),
+    return res.status(200).json({
+      response_type: 'ephemeral',
+      text: `❌ AI Studio report failed: ${err.message}`,
     });
   }
 }
