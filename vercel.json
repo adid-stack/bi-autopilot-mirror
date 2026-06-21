@@ -5,6 +5,9 @@
     },
     "api/ai-studio.js": {
       "maxDuration": 60
+    },
+    "api/bi-help.js": {
+      "maxDuration": 10
     }
   }
 }
